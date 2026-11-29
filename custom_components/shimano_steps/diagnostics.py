@@ -50,6 +50,20 @@ class PasskeyRejected(DiagnosticsError):
     """The display rejected the login proof derived from the passkey."""
 
 
+class _Progress:
+    """Name the step in progress so a failure says where the session stopped."""
+
+    step = "connect"
+
+
+def _describe(err: BaseException, address: str) -> str:
+    """Describe a Bluetooth failure without the bike's address."""
+    text = str(err) or "no reply"
+    for form in {address, address.upper(), address.lower()}:
+        text = text.replace(form, "<bike>")
+    return f"{type(err).__name__}: {text}"
+
+
 async def _next(
     queue: asyncio.Queue[bytes], accept: Callable[[bytes], _T | None], timeout: float = 5
 ) -> _T:
@@ -64,7 +78,10 @@ def _collector(queue: asyncio.Queue[bytes]) -> Callable[[object, bytearray], Non
     return lambda _characteristic, data: queue.put_nowait(bytes(data))
 
 
-async def _async_authenticate(client: BleakClient, passkey: str) -> None:
+async def _async_authenticate(
+    client: BleakClient, passkey: str, progress: _Progress
+) -> None:
+    progress.step = "find the E-TUBE service"
     service = client.services.get_service(ETUBE_SERVICE)
     if service is None:
         raise DiagnosticsError("The display does not offer the E-TUBE service")
@@ -75,15 +92,19 @@ async def _async_authenticate(client: BleakClient, passkey: str) -> None:
     if not (has_control and has_nonce):
         raise DiagnosticsError("The display offers an incomplete login service")
     results: asyncio.Queue[bytes] = asyncio.Queue()
+    progress.step = "subscribe to login results"
     await client.start_notify(AUTH_CONTROL, _collector(results))
+    progress.step = "read the login challenge"
     nonce = bytes(await client.read_gatt_char(AUTH_NONCE))
     if not nonce:
         await asyncio.sleep(0.1)
         nonce = bytes(await client.read_gatt_char(AUTH_NONCE))
     for step, packet in enumerate(auth_packets(passkey, nonce), start=1):
+        progress.step = f"send login proof {step}"
         await client.write_gatt_char(AUTH_CONTROL, packet, response=True)
         if not await _next(results, partial(auth_result, step)):
             raise PasskeyRejected
+    progress.step = "unsubscribe from login results"
     await client.stop_notify(AUTH_CONTROL)
 
 
@@ -91,17 +112,22 @@ async def async_read_battery_diagnostics(device: BLEDevice, passkey: str) -> Bat
     """Log in, route commands to the drive unit and read three battery values."""
     gateway: asyncio.Queue[bytes] = asyncio.Queue()
     component: asyncio.Queue[bytes] = asyncio.Queue()
+    progress = _Progress()
     async with asyncio.timeout(45):
         client = await establish_connection(
             BleakClient, device, "Shimano STEPS", max_attempts=1
         )
         try:
             await asyncio.sleep(0.6)
-            await _async_authenticate(client, passkey)
+            await _async_authenticate(client, passkey, progress)
+            progress.step = "open the gateway"
             await client.write_gatt_char(FEATURE_CONTROL, b"\xff\x00", response=True)
+            progress.step = "subscribe to gateway replies"
             await client.start_notify(GATEWAY_RESPONSE, _collector(gateway))
+            progress.step = "subscribe to component replies"
             await client.start_notify(COMPONENT_RESPONSE, _collector(component))
             for control, params in SESSION_SETUP:
+                progress.step = f"gateway control {control:#04x}"
                 await client.write_gatt_char(
                     GATEWAY_COMMAND, gateway_command(control, params), response=True
                 )
@@ -112,6 +138,7 @@ async def async_read_battery_diagnostics(device: BLEDevice, passkey: str) -> Bat
                     )
             values: dict[int, int | None] = {}
             for selector in (CHARGE_CYCLES, STATE_OF_CHARGE, HEALTH):
+                progress.step = f"battery read {selector:#04x}"
                 await client.write_gatt_char(
                     COMPONENT_COMMAND, battery_command(selector), response=True
                 )
@@ -123,6 +150,10 @@ async def async_read_battery_diagnostics(device: BLEDevice, passkey: str) -> Bat
                 charge_cycles=values[CHARGE_CYCLES],
                 charge_percent=values[STATE_OF_CHARGE],
             )
+        except (BleakError, TimeoutError, OSError) as err:
+            raise DiagnosticsError(
+                f"{progress.step} failed ({_describe(err, device.address)})"
+            ) from err
         finally:
             # A plain disconnect returns the display to normal operation.
             with suppress(BleakError, TimeoutError, OSError):
