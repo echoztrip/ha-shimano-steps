@@ -11,7 +11,9 @@ Read Shimano STEPS battery, motor odometer, and estimated range through Home Ass
 
 ## Ride history
 
-Each successful sync records **Battery**, **Odometer**, **Eco range**, **Trail range**, **Boost range**, and **Last sync**. **Assist mode** is recorded when the bike sends a recognized mode during the short session. Range values are the bike's estimates in each mode at the time of sync.
+Each successful sync records **Battery**, **Odometer**, **Trip distance**, **Eco range**, **Trail range**, **Boost range**, and **Last sync**. **Assist mode** is recorded when the bike sends a recognized mode during the short session. Range values are the bike's estimates in each mode at the time of sync.
+
+**Odometer** is the drive unit's lifetime total and is unaffected by resetting the trip on the display. **Trip distance** follows the display's resettable trip counter.
 
 **Distance since previous sync** is the difference between two consecutive odometer readings. The first sync after installing this release establishes its baseline, which survives restarts. Sync before leaving and again when you return to measure one ride. If you take several rides between syncs, the result combines their distances. A lower odometer establishes a new baseline.
 
@@ -35,6 +37,6 @@ The EP800 and SC-EM800 transport and payload decoding were validated with a stan
 
 ## Protocol reference
 
-The battery value is the standard Battery Level characteristic (`0x2A19`). The motor odometer and range estimates come from D-Fly notification type `0x03`. Assist mode comes from notification type `0x02`. The decoder follows the published protocol description independently. [Kteps protocol specification](https://github.com/indigo-dev/kteps/blob/9522888351aa85f4c425d597c03f7d35842736bc/docs/ble-protocol.md)
+The battery value is the standard Battery Level characteristic (`0x2A19`). The motor odometer, trip distance, and range estimates come from D-Fly notification type `0x03`. On the EP800, the counter in bytes 1–4 is the trip rather than the lifetime odometer described in the reference, so the decoder treats the larger of the two counters as the odometer. Assist mode comes from notification type `0x02`. The decoder follows the published protocol description independently. [Kteps protocol specification](https://github.com/indigo-dev/kteps/blob/9522888351aa85f4c425d597c03f7d35842736bc/docs/ble-protocol.md)
 
 When reporting a problem, include the drive unit, display model, Home Assistant version, and adapter type. Redact Bluetooth addresses, network information, credentials, and actual ride data.

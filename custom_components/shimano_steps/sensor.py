@@ -59,6 +59,16 @@ DESCRIPTIONS = (
         read=lambda sample: sample.distance.odometer_m / 1000,
     ),
     ShimanoDescription(
+        key="trip", name="Trip distance",
+        device_class=SensorDeviceClass.DISTANCE,
+        native_unit_of_measurement=UnitOfLength.KILOMETERS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        suggested_display_precision=3,
+        read=lambda sample: (
+            None if sample.distance.trip_m is None else sample.distance.trip_m / 1000
+        ),
+    ),
+    ShimanoDescription(
         key="range_eco", name="Eco range",
         device_class=SensorDeviceClass.DISTANCE,
         native_unit_of_measurement=UnitOfLength.KILOMETERS,

@@ -78,7 +78,25 @@ class RideLogTests(unittest.IsolatedAsyncioTestCase):
         log = RideLog(None, "legacy")
         await log.async_load()
         upgraded = await log.async_record(self.sample(16000, 70))
-        self.assertEqual(upgraded.distance_km, 4)
+        self.assertIsNone(upgraded.distance_km)
         self.assertIsNone(upgraded.battery_pp)
+        self.assertEqual(log.records(), [original])
+        ride = await log.async_record(self.sample(20000, 60))
+        self.assertEqual((ride.distance_km, ride.battery_pp), (4, -10))
         self.assertEqual(log.records()[0], original)
-        self.assertNotIn("battery_change_pp", log.records()[1])
+
+    async def test_trip_counter_baseline_does_not_become_a_ride(self):
+        RideLog = load_ride_log()
+        MemoryStore.data["shimano_steps.rides.trip_reset"] = {
+            "previous_m": 1313,
+            "previous_battery_percent": 86,
+            "rides": [],
+        }
+        log = RideLog(None, "trip_reset")
+        await log.async_load()
+        self.assertIsNone((await log.async_record(self.sample(4_219_801, 86))).distance_km)
+        self.assertEqual(log.records(), [])
+        restored = RideLog(None, "trip_reset")
+        await restored.async_load()
+        ride = await restored.async_record(self.sample(4_221_051, 80))
+        self.assertEqual(ride.distance_km, 1.25)

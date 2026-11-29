@@ -27,8 +27,20 @@ class ProtocolTests(unittest.TestCase):
         )
         self.assertEqual(decode(b"\x03" + bytes(18)).odometer_m, 0)
         for invalid in (b"", b"\x03" + bytes(17), b"\x02" + bytes(18),
-                        b"\x03" + b"\xff" * 4 + bytes(14)):
+                        b"\x03" + b"\xff" * 8 + bytes(10)):
             self.assertIsNone(decode(invalid))
+
+    def test_trip_reset_does_not_lower_odometer(self):
+        decode = protocol["distance_frame"]
+        lifetime, trip = 4_219_801, 1_313
+        for first, second in ((trip, lifetime), (lifetime, trip)):
+            frame = decode(
+                b"\x03" + first.to_bytes(4, "little") + second.to_bytes(4, "little")
+                + bytes(10)
+            )
+            self.assertEqual((frame.odometer_m, frame.trip_m), (lifetime, trip))
+        only = decode(b"\x03" + trip.to_bytes(4, "little") + b"\xff" * 4 + bytes(10))
+        self.assertEqual((only.odometer_m, only.trip_m), (trip, None))
 
     def test_range_modes_and_reserved_values(self):
         packet = b"\x03" + bytes(12) + bytes.fromhex("2700ffff7d00")

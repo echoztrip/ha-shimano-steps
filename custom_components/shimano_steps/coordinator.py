@@ -49,6 +49,8 @@ async def async_read_telemetry(device: BLEDevice) -> Telemetry:
     mode_result: asyncio.Future[str | None] = loop.create_future()
 
     def handle_telemetry(_characteristic, data: bytearray) -> None:
+        if data[:1] == b"":
+            _LOGGER.debug("Shimano distance frame %s", data.hex(" "))
         if not distance_result.done() and (distance := distance_frame(data)) is not None:
             distance_result.set_result(distance)
         if not mode_result.done() and (mode := assist_mode(data)) is not None:

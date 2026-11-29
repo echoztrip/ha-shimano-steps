@@ -7,9 +7,10 @@ ASSIST_MODES = ("off", "eco", "trail", "boost", "walk", "walk_active")
 
 @dataclass(frozen=True, slots=True)
 class DistanceFrame:
-    """Odometer and the bike's estimated range for each assist mode."""
+    """Odometer, trip distance and the bike's estimated range per assist mode."""
 
     odometer_m: int
+    trip_m: int | None
     range_boost_km: int | None
     range_trail_km: int | None
     range_eco_km: int | None
@@ -23,14 +24,26 @@ def battery_percent(data: bytes | bytearray) -> int:
 
 
 def distance_frame(data: bytes | bytearray) -> DistanceFrame | None:
-    """Read a Shimano D-Fly type 0x03 frame with a valid odometer."""
+    """Read a Shimano D-Fly type 0x03 frame with a valid odometer.
+
+    The frame carries two distance counters: the lifetime odometer and the
+    rider-resettable trip. Published descriptions place the odometer in bytes
+    1..4, but an EP800 with an SC-EM800 reports the trip there, so it dropped
+    to zero when the trip was reset. The lifetime total can never be lower than
+    the trip, so the larger counter is the odometer regardless of byte order.
+    """
     if len(data) < 19 or data[0] != 0x03:
         return None
-    odometer_m = int.from_bytes(data[1:5], "little")
-    if odometer_m == 0xFFFFFFFF:
+    counters = [
+        value
+        for value in (int.from_bytes(data[1:5], "little"), int.from_bytes(data[5:9], "little"))
+        if value != 0xFFFFFFFF
+    ]
+    if not counters:
         return None
     return DistanceFrame(
-        odometer_m=odometer_m,
+        odometer_m=max(counters),
+        trip_m=min(counters) if len(counters) == 2 else None,
         range_boost_km=_range_km(data[13:15]),
         range_trail_km=_range_km(data[15:17]),
         range_eco_km=_range_km(data[17:19]),

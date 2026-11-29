@@ -26,10 +26,16 @@ class Ride(TypedDict):
     battery_change_pp: NotRequired[int]
 
 
+# Baselines saved before 0.4.1 may hold the trip counter instead of the
+# lifetime odometer. They are discarded once; ride records are kept.
+_BASELINE_FORMAT = 2
+
+
 class RideLogData(TypedDict):
     """Persisted odometer baseline and ride records."""
 
     previous_m: int | None
+    baseline_format: NotRequired[int]
     previous_battery_percent: NotRequired[int]
     rides: list[Ride]
 
@@ -49,11 +55,15 @@ class RideLog:
         self._store = Store[RideLogData](
             hass, 1, f"{DOMAIN}.rides.{entry_id}", private=True, atomic_writes=True
         )
-        self._data: RideLogData = {"previous_m": None, "rides": []}
+        self._data: RideLogData = {
+            "previous_m": None, "baseline_format": _BASELINE_FORMAT, "rides": [],
+        }
 
     async def async_load(self) -> None:
         """Restore the ride records and baseline."""
         if (saved := await self._store.async_load()) is not None:
+            if saved.get("baseline_format") != _BASELINE_FORMAT:
+                saved = {**saved, "previous_m": None, "baseline_format": _BASELINE_FORMAT}
             self._data = saved
 
     async def async_record(self, sample: Telemetry) -> SyncChanges:
@@ -81,6 +91,7 @@ class RideLog:
             rides = [*rides, ride]
         data: RideLogData = {
             "previous_m": current_m,
+            "baseline_format": _BASELINE_FORMAT,
             "previous_battery_percent": sample.battery,
             "rides": rides,
         }
