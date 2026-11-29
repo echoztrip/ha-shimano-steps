@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 from homeassistant.components.sensor import (
@@ -13,7 +13,13 @@ from homeassistant.components.sensor import (
     SensorEntityDescription,
     SensorStateClass,
 )
-from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfLength
+from homeassistant.const import (
+    PERCENTAGE,
+    EntityCategory,
+    UnitOfEnergy,
+    UnitOfLength,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
@@ -22,7 +28,7 @@ from homeassistant.util.dt import parse_datetime
 
 from .const import CONF_BATTERY_CYCLES, CONF_BATTERY_HEALTH, DOMAIN
 from .coordinator import ShimanoCoordinator, Telemetry
-from .etube import BatteryDiagnostics
+from .etube import BatteryDiagnostics, counter, dated_count, mode_shares
 from .protocol import ASSIST_MODES
 
 if TYPE_CHECKING:
@@ -117,7 +123,102 @@ DESCRIPTIONS = (
 class ShimanoDiagnosticDescription(SensorEntityDescription):
     """Description for a battery value read through the E-TUBE service."""
 
-    read: Callable[[BatteryDiagnostics], int | None]
+    read: Callable[[BatteryDiagnostics], int | float | date | None]
+
+
+def _scaled(value: int | None, factor: float) -> float | None:
+    return None if value is None else round(value * factor, 1)
+
+
+def _share(selector: int, index: int) -> Callable[[BatteryDiagnostics], float | None]:
+    def read(diagnostics: BatteryDiagnostics) -> float | None:
+        shares = mode_shares(diagnostics.usage.get(selector))
+        return None if shares is None else shares[index]
+
+    return read
+
+
+# Names ending in "(?)" are inferred from one capture and kept so their history
+# can confirm or correct them. The order of the three assist modes in each
+# share record is a guess; it may be Boost, Trail, Eco instead.
+_SHARES = tuple(
+    ShimanoDiagnosticDescription(
+        key=f"{prefix}_share_{measure.lower()}_{index + 1}",
+        name=f"{label} mode share {measure}: {mode} (?)",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=enabled,
+        native_unit_of_measurement=PERCENTAGE,
+        state_class=SensorStateClass.MEASUREMENT,
+        suggested_display_precision=1,
+        read=_share(selector, index),
+    )
+    for prefix, label, enabled, selectors in (
+        ("lifetime", "Lifetime", True, (0x44, 0x45)),
+        ("trip", "Trip", False, (0x40, 0x41)),
+    )
+    for measure, selector in zip(("A", "B"), selectors)
+    for index, mode in enumerate(("Eco", "Trail", "Boost"))
+)
+
+USAGE = (
+    ShimanoDiagnosticDescription(
+        key="lifetime_ride_time", name="Lifetime ride time (?)",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        suggested_unit_of_measurement=UnitOfTime.HOURS,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        suggested_display_precision=1,
+        read=lambda d: counter(d.usage.get(0x3F), 4),
+    ),
+    ShimanoDiagnosticDescription(
+        key="trip_ride_time", name="Trip ride time (?)",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.DURATION,
+        native_unit_of_measurement=UnitOfTime.MINUTES,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        read=lambda d: counter(d.usage.get(0x0A), 4),
+    ),
+    ShimanoDiagnosticDescription(
+        key="lifetime_energy", name="Lifetime assist energy (?)",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.WATT_HOUR,
+        suggested_unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        suggested_display_precision=2,
+        read=lambda d: _scaled(counter(d.usage.get(0x46), 3), 0.1),
+    ),
+    ShimanoDiagnosticDescription(
+        key="trip_energy", name="Trip assist energy (?)",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.ENERGY,
+        native_unit_of_measurement=UnitOfEnergy.WATT_HOUR,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        suggested_display_precision=1,
+        read=lambda d: _scaled(counter(d.usage.get(0x42), 3), 0.1),
+    ),
+    ShimanoDiagnosticDescription(
+        key="lifetime_rides", name="Lifetime rides (?)",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        native_unit_of_measurement="rides",
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        read=lambda d: dated_count(d.usage.get(0x47))[1],
+    ),
+    ShimanoDiagnosticDescription(
+        key="usage_since", name="Usage counted since (?)",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.DATE,
+        read=lambda d: dated_count(d.usage.get(0x47))[0],
+    ),
+    ShimanoDiagnosticDescription(
+        key="trip_started", name="Trip started (?)",
+        entity_category=EntityCategory.DIAGNOSTIC,
+        device_class=SensorDeviceClass.DATE,
+        read=lambda d: dated_count(d.usage.get(0x43))[0],
+    ),
+    *_SHARES,
+)
 
 
 DIAGNOSTICS = (
@@ -156,6 +257,8 @@ async def async_setup_entry(
             ShimanoDiagnostic(coordinator, description, entry.options.get(description.key))
             for description in DIAGNOSTICS
         ]
+        + [ShimanoDiagnostic(coordinator, description, None) for description in USAGE]
+        + [UsageCountersRaw(coordinator)]
     )
 
 
@@ -244,4 +347,47 @@ class ShimanoDiagnostic(RestoreSensor):
         self._attr_native_value = value
         self._source = "bike"
         self._last_read = read_at.isoformat()
+        self.async_write_ha_state()
+
+
+class UsageCountersRaw(RestoreSensor):
+    """Raw bytes of every usage counter, recorded to decode them over time."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Usage counters (raw)"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_native_unit_of_measurement = "counters"
+
+    def __init__(self, coordinator: ShimanoCoordinator) -> None:
+        self._coordinator = coordinator
+        self._attr_device_info = _device_info(coordinator.address)
+        self._attr_unique_id = f"{coordinator.address}_usage_raw"
+        self._attr_extra_state_attributes: dict[str, str] = {}
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        if (state := await self.async_get_last_state()) is not None:
+            self._attr_extra_state_attributes = dict(state.attributes)
+            for key in ("unit_of_measurement", "friendly_name"):
+                self._attr_extra_state_attributes.pop(key, None)
+            if (saved := await self.async_get_last_sensor_data()) is not None:
+                self._attr_native_value = saved.native_value
+        self.async_on_remove(
+            async_dispatcher_connect(
+                self.hass, self._coordinator.diagnostics_signal, self._async_update
+            )
+        )
+        self._async_update()
+
+    @callback
+    def _async_update(self) -> None:
+        diagnostics = self._coordinator.diagnostics
+        read_at = self._coordinator.diagnostics_at
+        if diagnostics is None or read_at is None or not diagnostics.usage:
+            return
+        self._attr_native_value = len(diagnostics.usage)
+        self._attr_extra_state_attributes = {
+            f"counter_{selector:02x}": raw.hex(" ")
+            for selector, raw in sorted(diagnostics.usage.items())
+        } | {"last_read": read_at.isoformat()}
         self.async_write_ha_state()

@@ -104,3 +104,60 @@ class BatteryReplyTests(unittest.TestCase):
     def test_rejection(self):
         with self.assertRaises(etube["CommandRejected"]):
             etube["battery_reply"](etube["HEALTH"], bytes.fromhex("0032bf02"))
+
+
+class UsageCounterTests(unittest.TestCase):
+    # Replies to `00 32 c4 SS` captured from the same EP800.
+    CAPTURED = {
+        0x0C: "0032c60cf4984000ffff",
+        0x0B: "0032c60b21050000ffff",
+        0x3F: "0032c63fd0370000ffff",
+        0x0A: "0032c60a05000000ffff",
+        0x40: "0032c640fd0078026900",
+        0x41: "0032c641090180023700",
+        0x42: "0032c642820000ffffff",
+        0x43: "0032c6431a0b1d0100ff",
+        0x44: "0032c644940004032d00",
+        0x45: "0032c6459e00fd022800",
+        0x46: "0032c646c04206ffffff",
+        0x47: "0032c64717011fc600ff",
+    }
+
+    def raw(self, selector):
+        return etube["usage_reply"](selector, bytes.fromhex(self.CAPTURED[selector]))
+
+    def test_command(self):
+        self.assertEqual(etube["usage_command"](0x3F).hex(" "), "00 32 c4 3f")
+
+    def test_counters(self):
+        counter = etube["counter"]
+        self.assertEqual(counter(self.raw(0x0C), 4), 4_233_460)
+        self.assertEqual(counter(self.raw(0x0B), 4), 1_313)
+        self.assertEqual(counter(self.raw(0x3F), 4), 14_288)
+        self.assertEqual(counter(self.raw(0x0A), 4), 5)
+        self.assertEqual(counter(self.raw(0x46), 3), 410_304)
+        self.assertEqual(counter(self.raw(0x42), 3), 130)
+        self.assertIsNone(counter(b"\xff\xff\xff", 3))
+        self.assertIsNone(counter(None, 4))
+
+    def test_mode_shares(self):
+        shares = etube["mode_shares"]
+        self.assertEqual(shares(self.raw(0x44)), (14.8, 77.2, 4.5))
+        self.assertEqual(shares(self.raw(0x45)), (15.8, 76.5, 4.0))
+        self.assertEqual(shares(self.raw(0x40)), (25.3, 63.2, 10.5))
+        self.assertEqual(shares(bytes.fromhex("ffff0100ffff")), (None, 0.1, None))
+        self.assertIsNone(shares(b"\x01"))
+
+    def test_dated_counts(self):
+        from datetime import date
+        dated = etube["dated_count"]
+        self.assertEqual(dated(self.raw(0x47)), (date(2023, 1, 31), 198))
+        self.assertEqual(dated(self.raw(0x43)), (date(2026, 11, 29), 1))
+        self.assertEqual(dated(bytes.fromhex("ff0000ffff")), (None, None))
+
+    def test_unrelated_and_other_selectors(self):
+        reply = etube["usage_reply"]
+        self.assertIsNone(reply(0x3F, bytes.fromhex(self.CAPTURED[0x0C])))
+        self.assertIsNone(reply(0x3F, bytes.fromhex("0032be00004f001515ff")))
+        with self.assertRaises(etube["CommandRejected"]):
+            reply(0x3F, bytes.fromhex("0032c73f"))

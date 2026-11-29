@@ -35,6 +35,16 @@ The display passkey is `000000` unless it has been changed. To change the passke
 
 Charge cycles are recorded by Shimano batteries. Third-party batteries may report no cycles or a fixed health value.
 
+## Usage counters
+
+The same session reads the drive unit's usage counters. Sensors whose names end in **(?)** are decoded from a single capture and their meaning is not yet confirmed. Their history is recorded so it can confirm or correct them over time:
+
+- **Lifetime ride time (?)** and **Trip ride time (?)**: counters that appear to be minutes of riding.
+- **Lifetime assist energy (?)** and **Trip assist energy (?)**: counters that appear to be motor energy in 0.1 Wh steps.
+- **Lifetime rides (?)**, **Usage counted since (?)** and **Trip started (?)**: a date followed by a count, which appears to be the number of rides since that date.
+- **Lifetime mode share A/B: Eco, Trail, Boost (?)**: two records of three shares that each add up to just under 100%, likely distance and time spent in each assist mode. Which record is distance and which is time is unknown, and the mode order may be Boost, Trail, Eco instead. The equivalent **Trip mode share** sensors are disabled by default.
+- **Usage counters (raw)**: the raw bytes of every counter as attributes, for decoding further values.
+
 The integration listens for a fresh advertisement and opens a short connection. It takes one successful sample per advertising burst, accounting for a new burst after at least 30 seconds of silence. It keeps the last readings while the bike sleeps and restores them after a restart.
 
 A proxy must be within Bluetooth range of the display. Disconnect any phone app that is currently using the bike's Bluetooth connection before testing. The standard Bluetooth Battery Level read and the Shimano D-Fly notification subscription are sufficient for displays that allow this telemetry without a passkey prompt.

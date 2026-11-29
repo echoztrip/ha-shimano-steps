@@ -9,7 +9,8 @@ identified from a Bluetooth capture of an EP800 with an SC-EM800 display.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
 
 _USER_KEY_PREFIX = bytes([0, 1, 17, 71, 165, 63, 162, 121, 82, 72])
 _APP_KEY = bytes([0, 2, 211, 156, 164, 38, 198, 148, 227, 11, 201, 34, 232, 123, 181, 141])
@@ -46,11 +47,23 @@ class CommandRejected(Exception):
 
 @dataclass(frozen=True, slots=True)
 class BatteryDiagnostics:
-    """Battery values reported by the drive unit."""
+    """Battery values and raw usage counters reported by the drive unit."""
 
     health_percent: int | None
     charge_cycles: int | None
     charge_percent: int | None
+    usage: dict[int, bytes] = field(default_factory=dict)
+
+
+# Usage counters read with `00 32 c4 SS`. Meanings marked "?" are inferred
+# from one capture and are tracked over time to confirm them:
+#   0x0C odometer (m), 0x0B trip (m), 0x3F lifetime ride time (min?),
+#   0x0A trip ride time (min?), 0x44/0x45 lifetime share per assist mode
+#   (per mille, two measures?), 0x40/0x41 the same since the trip reset?,
+#   0x46/0x42 lifetime/trip assist energy (0.1 Wh?), 0x47/0x43 a date
+#   (YY MM DD) followed by a 16-bit count (rides?).
+USAGE_READ = 0xC4
+USAGE_COUNTERS = (0x0A, 0x0B, 0x0C, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47)
 
 
 def _aes_encrypt_block(key: bytes, block: bytes) -> bytes:
@@ -112,6 +125,47 @@ def component_reply(slot: int, group: int, opcode: int, data: bytes) -> bytes | 
     if data[2] != opcode + 2:
         return None
     return data[3:]
+
+
+def usage_command(selector: int) -> bytes:
+    """Build the drive unit's read for one usage counter."""
+    return component_command(DRIVE_UNIT_SLOT, BATTERY_GROUP, USAGE_READ, bytes([selector]))
+
+
+def usage_reply(selector: int, data: bytes) -> bytes | None:
+    """Return a usage counter's raw bytes, or None for unrelated traffic."""
+    params = component_reply(DRIVE_UNIT_SLOT, BATTERY_GROUP, USAGE_READ, data)
+    if params is None or not params or params[0] != selector:
+        return None
+    return params[1:]
+
+
+def counter(raw: bytes | None, width: int) -> int | None:
+    """Decode a little-endian counter; all bits set means no value."""
+    if raw is None or len(raw) < width:
+        return None
+    value = int.from_bytes(raw[:width], "little")
+    return None if value == (1 << (8 * width)) - 1 else value
+
+
+def mode_shares(raw: bytes | None) -> tuple[float | None, float | None, float | None] | None:
+    """Decode three per-mille shares as percentages."""
+    if raw is None or len(raw) < 6:
+        return None
+    values = [int.from_bytes(raw[i:i + 2], "little") for i in (0, 2, 4)]
+    a, b, c = (None if v == 0xFFFF else v / 10 for v in values)
+    return a, b, c
+
+
+def dated_count(raw: bytes | None) -> tuple[date | None, int | None]:
+    """Decode a YY MM DD date followed by a 16-bit count."""
+    if raw is None or len(raw) < 3:
+        return None, None
+    try:
+        day = date(2000 + raw[0], raw[1], raw[2])
+    except ValueError:
+        day = None
+    return day, counter(raw[3:], 2)
 
 
 def session_started(data: bytes) -> bool | None:

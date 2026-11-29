@@ -28,7 +28,9 @@ from .etube import (
     HEALTH,
     SESSION_SETUP,
     STATE_OF_CHARGE,
+    USAGE_COUNTERS,
     BatteryDiagnostics,
+    CommandRejected,
     auth_packets,
     auth_result,
     battery_command,
@@ -36,6 +38,8 @@ from .etube import (
     gateway_command,
     gateway_reply,
     session_started,
+    usage_command,
+    usage_reply,
 )
 
 _T = TypeVar("_T")
@@ -109,6 +113,24 @@ async def _async_authenticate(
     await client.stop_notify(AUTH_CONTROL)
 
 
+async def _async_read_usage(
+    client: BleakClient, component: asyncio.Queue[bytes]
+) -> dict[int, bytes]:
+    """Read the usage counters; a missing counter never discards the battery values."""
+    usage: dict[int, bytes] = {}
+    for selector in USAGE_COUNTERS:
+        try:
+            await client.write_gatt_char(
+                COMPONENT_COMMAND, usage_command(selector), response=True
+            )
+            usage[selector] = await _next(component, partial(usage_reply, selector), timeout=3)
+        except (CommandRejected, TimeoutError):
+            continue
+        except (BleakError, OSError):
+            break
+    return usage
+
+
 async def async_read_battery_diagnostics(
     device: BLEDevice, passkey: str, pair: bool = False
 ) -> BatteryDiagnostics:
@@ -158,10 +180,12 @@ async def async_read_battery_diagnostics(
                 values[selector] = (
                     await _next(component, partial(battery_reply, selector))
                 ).value
+            usage = await _async_read_usage(client, component)
             return BatteryDiagnostics(
                 health_percent=values[HEALTH],
                 charge_cycles=values[CHARGE_CYCLES],
                 charge_percent=values[STATE_OF_CHARGE],
+                usage=usage,
             )
         except (BleakError, TimeoutError, OSError, NotImplementedError) as err:
             # NotImplementedError: the proxy's ESPHome version cannot pair.
