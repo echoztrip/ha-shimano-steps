@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
 from time import monotonic
 
@@ -19,15 +19,27 @@ from habluetooth import BluetoothServiceInfoBleak
 from homeassistant.components import bluetooth
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 
-from .const import BATTERY_LEVEL, DFLY_TELEMETRY, DOMAIN
+from .const import (
+    BATTERY_LEVEL,
+    CONF_AUTO_DIAGNOSTICS,
+    CONF_PASSKEY,
+    DEFAULT_PASSKEY,
+    DFLY_TELEMETRY,
+    DOMAIN,
+)
+from .diagnostics import DiagnosticsError, PasskeyRejected, async_read_battery_diagnostics
+from .etube import BatteryDiagnostics, CommandRejected
 from .protocol import DistanceFrame, assist_mode, battery_percent, distance_frame
 from .ride_log import RideLog
 
 _LOGGER = logging.getLogger(__name__)
 _WAKE_GAP = 30
 _RETRY_DELAY = 8
+_DIAGNOSTICS_INTERVAL = timedelta(hours=20)
+_DIAGNOSTICS_RETRY = timedelta(hours=1)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,6 +110,11 @@ class ShimanoCoordinator:
         self.signal = f"{DOMAIN}_{entry.entry_id}"
         self.ride_log = RideLog(hass, entry.entry_id)
         self.latest: Telemetry | None = None
+        self.diagnostics_signal = f"{self.signal}_diagnostics"
+        self.diagnostics: BatteryDiagnostics | None = None
+        self.diagnostics_at: datetime | None = None
+        self._next_diagnostics = datetime.min.replace(tzinfo=timezone.utc)
+        self._ble_lock = asyncio.Lock()
         self._job: asyncio.Task[None] | None = None
         self._last_seen = float("-inf")
         self._last_attempt = float("-inf")
@@ -138,7 +155,8 @@ class ShimanoCoordinator:
 
     async def _async_sample(self, device: BLEDevice) -> None:
         try:
-            sample = await async_read_telemetry(device)
+            async with self._ble_lock:
+                sample = await async_read_telemetry(device)
         except (BleakError, TimeoutError, OSError, ValueError) as err:
             # BLE exception strings can contain the address of the bike.
             _LOGGER.debug("Shimano telemetry read failed (%s)", type(err).__name__)
@@ -156,8 +174,61 @@ class ShimanoCoordinator:
             self.latest = sample
             self._sampled = True
             async_dispatcher_send(self.hass, self.signal)
+            await self._async_scheduled_diagnostics()
         finally:
             self._job = None
+
+    async def _async_scheduled_diagnostics(self) -> None:
+        """Read battery diagnostics after a sync when the daily read is due."""
+        options = self.entry.options
+        if not options.get(CONF_AUTO_DIAGNOSTICS, True):
+            return
+        if datetime.now(timezone.utc) < self._next_diagnostics:
+            return
+        await asyncio.sleep(1)
+        try:
+            await self.async_read_diagnostics()
+        except HomeAssistantError as err:
+            _LOGGER.warning("%s", err)
+
+    async def async_read_diagnostics(self) -> BatteryDiagnostics:
+        """Read battery health and charge cycles from the bike now."""
+        device = bluetooth.async_ble_device_from_address(
+            self.hass, self.address, connectable=True
+        )
+        if device is None:
+            raise HomeAssistantError(
+                "The bike is not in Bluetooth range. Wake it and try again."
+            )
+        passkey = self.entry.options.get(CONF_PASSKEY, DEFAULT_PASSKEY)
+        now = datetime.now(timezone.utc)
+        try:
+            async with self._ble_lock:
+                result = await async_read_battery_diagnostics(device, passkey)
+        except PasskeyRejected as err:
+            self._next_diagnostics = now + _DIAGNOSTICS_INTERVAL
+            raise HomeAssistantError(
+                "The bike's display rejected the passkey. Check it in the "
+                "Shimano STEPS integration options."
+            ) from err
+        except (CommandRejected, DiagnosticsError) as err:
+            self._next_diagnostics = now + _DIAGNOSTICS_RETRY
+            raise HomeAssistantError(
+                f"Could not read Shimano STEPS battery diagnostics: {err}"
+            ) from err
+        except (BleakError, TimeoutError, OSError) as err:
+            # BLE exception strings can contain the address of the bike.
+            self._next_diagnostics = now + _DIAGNOSTICS_RETRY
+            raise HomeAssistantError(
+                "Could not read Shimano STEPS battery diagnostics "
+                f"({type(err).__name__})"
+            ) from err
+        _LOGGER.debug("Shimano battery diagnostics %s", result)
+        self.diagnostics = result
+        self.diagnostics_at = now
+        self._next_diagnostics = now + _DIAGNOSTICS_INTERVAL
+        async_dispatcher_send(self.hass, self.diagnostics_signal)
+        return result
 
     async def async_stop(self) -> None:
         """Stop reading and release the connection on unload."""

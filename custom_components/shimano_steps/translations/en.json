@@ -18,12 +18,13 @@
     "step": {
       "init": {
         "title": "Battery diagnostics",
-        "description": "Record the latest readings from a battery diagnostics app or a Shimano service report. These fields are updated manually.",
+        "description": "Battery health and charge cycles are read from the bike through its display. The integration logs in with the display's Bluetooth passkey, which is 000000 unless it has been changed.",
         "data": {
-          "battery_health": "Battery health (%)",
-          "battery_cycles": "Battery charge cycles"
+          "passkey": "Display passkey",
+          "auto_diagnostics": "Read battery diagnostics automatically after a sync (at most every 20 hours)"
         }
       }
-    }
+    },
+    "error": {"invalid_passkey": "Enter the six-digit passkey."}
   }
 }

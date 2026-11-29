@@ -17,7 +17,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
 
-from .const import CONF_BATTERY_CYCLES, CONF_BATTERY_HEALTH, DOMAIN
+from .const import CONF_AUTO_DIAGNOSTICS, CONF_PASSKEY, DEFAULT_PASSKEY, DOMAIN
 
 
 class ShimanoStepsConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -29,7 +29,7 @@ class ShimanoStepsConfigFlow(ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> ShimanoDiagnosticsOptions:
-        """Allow entering independently measured battery diagnostics."""
+        """Configure the battery diagnostic read."""
         return ShimanoDiagnosticsOptions()
 
     async def async_step_bluetooth(
@@ -70,20 +70,27 @@ class ShimanoStepsConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ShimanoDiagnosticsOptions(OptionsFlowWithReload):
-    """Store both available diagnostics locally on the bike's config entry."""
+    """Configure the passkey and schedule for the battery diagnostic read."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            passkey = user_input[CONF_PASSKEY].strip()
+            if re.fullmatch(r"[0-9]{6}", passkey):
+                return self.async_create_entry(data={**user_input, CONF_PASSKEY: passkey})
+            errors[CONF_PASSKEY] = "invalid_passkey"
         schema = vol.Schema(
             {
-                vol.Optional(CONF_BATTERY_HEALTH): vol.All(int, vol.Range(min=0, max=100)),
-                vol.Optional(CONF_BATTERY_CYCLES): vol.All(int, vol.Range(min=0)),
+                vol.Required(CONF_PASSKEY, default=DEFAULT_PASSKEY): str,
+                vol.Required(CONF_AUTO_DIAGNOSTICS, default=True): bool,
             }
         )
         return self.async_show_form(
             step_id="init",
-            data_schema=self.add_suggested_values_to_schema(schema, self.config_entry.options),
+            data_schema=self.add_suggested_values_to_schema(
+                schema, user_input or self.config_entry.options
+            ),
+            errors=errors,
         )

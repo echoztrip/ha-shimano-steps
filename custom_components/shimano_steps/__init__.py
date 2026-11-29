@@ -10,7 +10,7 @@ from .coordinator import ShimanoCoordinator
 
 type ShimanoConfigEntry = ConfigEntry[ShimanoCoordinator]
 
-PLATFORMS = (Platform.SENSOR,)
+PLATFORMS = (Platform.BUTTON, Platform.SENSOR)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:

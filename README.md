@@ -27,7 +27,11 @@ Positive distance changes are also saved in a local ride log that survives Recor
 
 The first sync after installing v0.3.0 or later establishes the charge baseline if none exists. Earlier ride entries remain available.
 
-For **Battery health** and **Battery charge cycles**, open the Shimano STEPS integration's **Configure** options and enter readings from a battery diagnostics app or Shimano service report. Home Assistant records changes to these diagnostic sensors. The values remain available with the bike off. The regular Bluetooth sync supplies charge level and riding telemetry. Update the diagnostic values whenever you obtain a new reading.
+**Battery health** and **Battery charge cycles** are read from the bike through the display's E-TUBE Bluetooth service. After a successful sync, the integration opens a second short session, logs in with the display's passkey, and asks the drive unit for its battery values. This happens at most once every 20 hours. Press **Read battery diagnostics** on the device page to read them immediately while the bike is awake. The session only reads values; it does not change any bike settings.
+
+The display passkey is `000000` unless it has been changed. To change the passkey or turn off the automatic read, open the integration's **Configure** options. If you entered battery values manually in an earlier version, those values remain until the first successful read from the bike.
+
+Charge cycles are recorded by Shimano batteries. Third-party batteries may report no cycles or a fixed health value.
 
 The integration listens for a fresh advertisement and opens a short connection. It takes one successful sample per advertising burst, accounting for a new burst after at least 30 seconds of silence. It keeps the last readings while the bike sleeps and restores them after a restart.
 
@@ -38,5 +42,7 @@ The EP800 and SC-EM800 transport and payload decoding were validated with a stan
 ## Protocol reference
 
 The battery value is the standard Battery Level characteristic (`0x2A19`). The motor odometer, trip distance, and range estimates come from D-Fly notification type `0x03`. On the EP800, the counter in bytes 1–4 is the trip rather than the lifetime odometer described in the reference, so the decoder treats the larger of the two counters as the odometer. Assist mode comes from notification type `0x02`. The decoder follows the published protocol description independently. [Kteps protocol specification](https://github.com/indigo-dev/kteps/blob/9522888351aa85f4c425d597c03f7d35842736bc/docs/ble-protocol.md)
+
+Battery health and charge cycles use the E-TUBE service (`0x18FF`). The gateway login and command channels follow the open [cranklink](https://github.com/plainoss/cranklink) implementation. After routing commands to the drive unit (slot `0`), command group `0x32`, operation `0xBC` with parameters `01 00`, `01 01` and `01 02` returns charge cycles (16-bit), state of charge and battery health. These reads were identified from a Bluetooth capture of an EP800 with an SC-EM800 display.
 
 When reporting a problem, include the drive unit, display model, Home Assistant version, and adapter type. Redact Bluetooth addresses, network information, credentials, and actual ride data.
