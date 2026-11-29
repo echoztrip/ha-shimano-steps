@@ -23,8 +23,19 @@ HEALTH = 0x02
 
 # Gateway controls sent before addressing the drive unit:
 # 0x05 reads the gateway revision, 0x03 0x00 selects normal mode,
-# 0x04 reads back the mode and 0x06 0x00 routes commands to slot 0.
-SESSION_SETUP = ((0x05, b""), (0x03, b"\x00"), (0x04, b""), (0x06, bytes([DRIVE_UNIT_SLOT])))
+# 0x04 reads back the mode, 0x06 0x00 routes commands to slot 0,
+# 0x0D 0x00 queries the gateway, and 0x0C 0x01 asks it to start a service
+# session with the drive unit. Without that session the drive unit rejects
+# the battery read (error 0x3A).
+SESSION_SETUP = (
+    (0x05, b""),
+    (0x03, b"\x00"),
+    (0x04, b""),
+    (0x06, bytes([DRIVE_UNIT_SLOT])),
+    (0x0D, b"\x00"),
+    (0x0C, b"\x01"),
+)
+SESSION_START = 0x10  # The drive unit's receipt uses opcode 0x12.
 
 EncryptBlock = Callable[[bytes, bytes], bytes]
 
@@ -101,6 +112,13 @@ def component_reply(slot: int, group: int, opcode: int, data: bytes) -> bytes | 
     if data[2] != opcode + 2:
         return None
     return data[3:]
+
+
+def session_started(data: bytes) -> bool | None:
+    """Return True for the drive unit's service-session receipt."""
+    if component_reply(DRIVE_UNIT_SLOT, BATTERY_GROUP, SESSION_START, data) is None:
+        return None
+    return True
 
 
 def battery_command(selector: int) -> bytes:

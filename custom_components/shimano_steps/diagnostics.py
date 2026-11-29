@@ -35,11 +35,12 @@ from .etube import (
     battery_reply,
     gateway_command,
     gateway_reply,
+    session_started,
 )
 
 _T = TypeVar("_T")
 # Gateway controls whose first reply byte is a status where 0 means success.
-_STATUS_CONTROLS = frozenset({0x03, 0x06})
+_STATUS_CONTROLS = frozenset({0x03, 0x06, 0x0C})
 
 
 class DiagnosticsError(Exception):
@@ -146,6 +147,8 @@ async def async_read_battery_diagnostics(
                     raise DiagnosticsError(
                         f"The display refused gateway control {control:#04x} ({reply.hex(' ')})"
                     )
+            progress.step = "wait for the drive unit's service session"
+            await _next(component, session_started)
             values: dict[int, int | None] = {}
             for selector in (CHARGE_CYCLES, STATE_OF_CHARGE, HEALTH):
                 progress.step = f"battery read {selector:#04x}"

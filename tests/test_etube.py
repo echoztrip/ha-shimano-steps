@@ -58,10 +58,22 @@ class GatewayTests(unittest.TestCase):
         command, reply = etube["gateway_command"], etube["gateway_reply"]
         self.assertEqual(
             [command(control, params).hex(" ") for control, params in etube["SESSION_SETUP"]],
-            ["00 05", "00 03 00", "00 04", "00 06 00"],
+            ["00 05", "00 03 00", "00 04", "00 06 00", "00 0d 00", "00 0c 01"],
         )
         self.assertEqual(reply(0x06, bytes.fromhex("2600230100")), bytes.fromhex("00230100"))
+        self.assertEqual(reply(0x0C, bytes.fromhex("2c00230100")), bytes.fromhex("00230100"))
         self.assertIsNone(reply(0x06, bytes.fromhex("2300")))
+
+    def test_service_session_receipt(self):
+        started = etube["session_started"]
+        self.assertTrue(started(bytes.fromhex("0032120113ffff0808ff")))
+        for unrelated in ("0032be00004f001515ff", "00058850507266", "0d040e1013"):
+            self.assertIsNone(started(bytes.fromhex(unrelated)))
+
+    def test_rejection_without_service_session(self):
+        # The drive unit's answer to a battery read before the session started.
+        with self.assertRaises(etube["CommandRejected"]):
+            etube["battery_reply"](etube["CHARGE_CYCLES"], bytes.fromhex("0032bf3a00ffff67ffff"))
 
 
 class BatteryReplyTests(unittest.TestCase):
