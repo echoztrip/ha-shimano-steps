@@ -115,6 +115,8 @@ class ShimanoCoordinator:
         self.diagnostics_at: datetime | None = None
         self._next_diagnostics = datetime.min.replace(tzinfo=timezone.utc)
         self._ble_lock = asyncio.Lock()
+        # Set after a button-triggered read pairs successfully with the display.
+        self._paired = False
         self._job: asyncio.Task[None] | None = None
         self._last_seen = float("-inf")
         self._last_attempt = float("-inf")
@@ -181,17 +183,18 @@ class ShimanoCoordinator:
     async def _async_scheduled_diagnostics(self) -> None:
         """Read battery diagnostics after a sync when the daily read is due."""
         options = self.entry.options
-        if not options.get(CONF_AUTO_DIAGNOSTICS, True):
+        if not options.get(CONF_AUTO_DIAGNOSTICS, True) or not self._paired:
+            # The display needs a paired link; pairing only starts from the button.
             return
         if datetime.now(timezone.utc) < self._next_diagnostics:
             return
         await asyncio.sleep(1)
         try:
-            await self.async_read_diagnostics()
+            await self.async_read_diagnostics(pair=True)
         except HomeAssistantError as err:
             _LOGGER.warning("%s", err)
 
-    async def async_read_diagnostics(self) -> BatteryDiagnostics:
+    async def async_read_diagnostics(self, pair: bool = False) -> BatteryDiagnostics:
         """Read battery health and charge cycles from the bike now."""
         device = bluetooth.async_ble_device_from_address(
             self.hass, self.address, connectable=True
@@ -204,7 +207,7 @@ class ShimanoCoordinator:
         now = datetime.now(timezone.utc)
         try:
             async with self._ble_lock:
-                result = await async_read_battery_diagnostics(device, passkey)
+                result = await async_read_battery_diagnostics(device, passkey, pair)
         except PasskeyRejected as err:
             self._next_diagnostics = now + _DIAGNOSTICS_INTERVAL
             raise HomeAssistantError(
@@ -224,6 +227,7 @@ class ShimanoCoordinator:
                 f"({type(err).__name__})"
             ) from err
         _LOGGER.debug("Shimano battery diagnostics %s", result)
+        self._paired = self._paired or pair
         self.diagnostics = result
         self.diagnostics_at = now
         self._next_diagnostics = now + _DIAGNOSTICS_INTERVAL

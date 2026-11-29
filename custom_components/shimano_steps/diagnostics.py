@@ -108,8 +108,14 @@ async def _async_authenticate(
     await client.stop_notify(AUTH_CONTROL)
 
 
-async def async_read_battery_diagnostics(device: BLEDevice, passkey: str) -> BatteryDiagnostics:
-    """Log in, route commands to the drive unit and read three battery values."""
+async def async_read_battery_diagnostics(
+    device: BLEDevice, passkey: str, pair: bool = False
+) -> BatteryDiagnostics:
+    """Log in, route commands to the drive unit and read three battery values.
+
+    The display only accepts the E-TUBE login over an encrypted link. With
+    `pair`, the Bluetooth adapter or proxy first pairs with the display.
+    """
     gateway: asyncio.Queue[bytes] = asyncio.Queue()
     component: asyncio.Queue[bytes] = asyncio.Queue()
     progress = _Progress()
@@ -119,6 +125,10 @@ async def async_read_battery_diagnostics(device: BLEDevice, passkey: str) -> Bat
         )
         try:
             await asyncio.sleep(0.6)
+            if pair:
+                progress.step = "pair with the display"
+                if await client.pair() is False:
+                    raise DiagnosticsError("The display did not accept pairing")
             await _async_authenticate(client, passkey, progress)
             progress.step = "open the gateway"
             await client.write_gatt_char(FEATURE_CONTROL, b"\xff\x00", response=True)
@@ -150,7 +160,8 @@ async def async_read_battery_diagnostics(device: BLEDevice, passkey: str) -> Bat
                 charge_cycles=values[CHARGE_CYCLES],
                 charge_percent=values[STATE_OF_CHARGE],
             )
-        except (BleakError, TimeoutError, OSError) as err:
+        except (BleakError, TimeoutError, OSError, NotImplementedError) as err:
+            # NotImplementedError: the proxy's ESPHome version cannot pair.
             raise DiagnosticsError(
                 f"{progress.step} failed ({_describe(err, device.address)})"
             ) from err

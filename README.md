@@ -27,7 +27,9 @@ Positive distance changes are also saved in a local ride log that survives Recor
 
 The first sync after installing v0.3.0 or later establishes the charge baseline if none exists. Earlier ride entries remain available.
 
-**Battery health** and **Battery charge cycles** are read from the bike through the display's E-TUBE Bluetooth service. After a successful sync, the integration opens a second short session, logs in with the display's passkey, and asks the drive unit for its battery values. This happens at most once every 20 hours. Press **Read battery diagnostics** on the device page to read them immediately while the bike is awake. The session only reads values; it does not change any bike settings.
+**Battery health** and **Battery charge cycles** are read from the bike through the display's E-TUBE Bluetooth service. The display only accepts this over a paired, encrypted Bluetooth link. Press **Read battery diagnostics** on the device page while the bike is awake: the Bluetooth adapter or proxy pairs with the display, logs in with the display's passkey, and asks the drive unit for its battery values. After a successful read, the integration repeats it after a sync at most once every 20 hours until Home Assistant restarts. The session only reads values; it does not change any bike settings.
+
+Pairing is experimental. It needs an adapter or ESPHome proxy that supports pairing, and the display must accept pairing without entering a code. A display remembers a limited number of paired devices, so a phone app may need to pair again afterwards.
 
 The display passkey is `000000` unless it has been changed. To change the passkey or turn off the automatic read, open the integration's **Configure** options. If you entered battery values manually in an earlier version, those values remain until the first successful read from the bike.
 

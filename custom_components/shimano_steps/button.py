@@ -38,4 +38,4 @@ class ReadDiagnosticsButton(ButtonEntity):
         self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, coordinator.address)})
 
     async def async_press(self) -> None:
-        await self._coordinator.async_read_diagnostics()
+        await self._coordinator.async_read_diagnostics(pair=True)
