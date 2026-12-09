@@ -64,6 +64,14 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(reply(0x0C, bytes.fromhex("2c00230100")), bytes.fromhex("00230100"))
         self.assertIsNone(reply(0x06, bytes.fromhex("2300")))
 
+    def test_end_command_mirrors_the_start_request(self):
+        command = etube["gateway_command"]
+        self.assertEqual(
+            [command(control, params).hex(" ") for control, params in etube["SESSION_END"]],
+            ["00 0c 00"],
+        )
+        self.assertIn((etube["SESSION_CONTROL"], b"\x01"), etube["SESSION_SETUP"])
+
     def test_service_session_receipt(self):
         started = etube["session_started"]
         self.assertTrue(started(bytes.fromhex("0032120113ffff0808ff")))

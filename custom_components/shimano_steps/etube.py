@@ -37,6 +37,12 @@ SESSION_SETUP = (
     (0x0C, b"\x01"),
 )
 SESSION_START = 0x10  # The drive unit's receipt uses opcode 0x12.
+SESSION_CONTROL = 0x0C
+# Sent before disconnecting: 0x0C 0x00 asks the gateway to end the service
+# session. Disconnecting alone leaves the drive unit in the session, and the
+# bike then neither powers off by itself nor from its power button. The value
+# mirrors the start request; it was not taken from a capture.
+SESSION_END = ((SESSION_CONTROL, b"\x00"),)
 
 EncryptBlock = Callable[[bytes, bytes], bytes]
 

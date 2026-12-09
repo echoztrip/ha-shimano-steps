@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from contextlib import suppress
 from functools import partial
+import logging
 from typing import TypeVar
 
 from bleak import BleakClient
@@ -26,6 +27,8 @@ from .const import (
 from .etube import (
     CHARGE_CYCLES,
     HEALTH,
+    SESSION_CONTROL,
+    SESSION_END,
     SESSION_SETUP,
     STATE_OF_CHARGE,
     USAGE_COUNTERS,
@@ -42,9 +45,12 @@ from .etube import (
     usage_reply,
 )
 
+_LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
 # Gateway controls whose first reply byte is a status where 0 means success.
 _STATUS_CONTROLS = frozenset({0x03, 0x06, 0x0C})
+# Time allowed to end the service session, even after the read timed out.
+_END_SESSION_TIMEOUT = 5
 
 
 class DiagnosticsError(Exception):
@@ -131,6 +137,44 @@ async def _async_read_usage(
     return usage
 
 
+async def _async_end_service_session(
+    client: BleakClient, gateway: asyncio.Queue[bytes]
+) -> None:
+    """Ask the gateway to end the drive unit's service session."""
+    for control, params in SESSION_END:
+        await client.write_gatt_char(
+            GATEWAY_COMMAND, gateway_command(control, params), response=True
+        )
+        reply = await _next(gateway, partial(gateway_reply, control), timeout=3)
+        if control in _STATUS_CONTROLS and reply[:1] != b"\x00":
+            raise DiagnosticsError(
+                f"The display refused gateway control {control:#04x} ({reply.hex(' ')})"
+            )
+
+
+async def _async_close_session(
+    client: BleakClient, gateway: asyncio.Queue[bytes], address: str
+) -> None:
+    """End the service session, if one may have started, before disconnecting."""
+    if client.is_connected:
+        try:
+            async with asyncio.timeout(_END_SESSION_TIMEOUT):
+                await _async_end_service_session(client, gateway)
+        except (BleakError, TimeoutError, OSError, DiagnosticsError) as err:
+            _LOGGER.warning(
+                "Could not end the Shimano STEPS service session (%s). If the bike "
+                "stays on, remove its battery for a few seconds to switch it off",
+                _describe(err, address),
+            )
+        else:
+            _LOGGER.debug("Ended the Shimano STEPS service session")
+    else:
+        _LOGGER.warning(
+            "The bike disconnected before its service session could be ended. If "
+            "it stays on, remove its battery for a few seconds to switch it off"
+        )
+
+
 async def async_read_battery_diagnostics(
     device: BLEDevice, passkey: str, pair: bool = False
 ) -> BatteryDiagnostics:
@@ -138,15 +182,24 @@ async def async_read_battery_diagnostics(
 
     The display only accepts the E-TUBE login over an encrypted link. With
     `pair`, the Bluetooth adapter or proxy first pairs with the display.
+
+    Once the service session may have started, it is ended before the link is
+    closed, even when the read fails or runs out of time: a bike left in the
+    session stays switched on until its battery is removed or runs flat.
     """
     gateway: asyncio.Queue[bytes] = asyncio.Queue()
     component: asyncio.Queue[bytes] = asyncio.Queue()
     progress = _Progress()
-    async with asyncio.timeout(45):
+    deadline = asyncio.get_running_loop().time() + 45
+    async with asyncio.timeout_at(deadline):
         client = await establish_connection(
             BleakClient, device, "Shimano STEPS", max_attempts=1
         )
-        try:
+    session_requested = False
+    try:
+        # The deadline covers the read only, so closing the session below
+        # still gets its own time when the read runs out of it.
+        async with asyncio.timeout_at(deadline):
             await asyncio.sleep(0.6)
             if pair:
                 progress.step = "pair with the display"
@@ -161,6 +214,9 @@ async def async_read_battery_diagnostics(
             await client.start_notify(COMPONENT_RESPONSE, _collector(component))
             for control, params in SESSION_SETUP:
                 progress.step = f"gateway control {control:#04x}"
+                if control == SESSION_CONTROL:
+                    # Set before the write: a lost reply may still have started it.
+                    session_requested = True
                 await client.write_gatt_char(
                     GATEWAY_COMMAND, gateway_command(control, params), response=True
                 )
@@ -187,13 +243,14 @@ async def async_read_battery_diagnostics(
                 charge_percent=values[STATE_OF_CHARGE],
                 usage=usage,
             )
-        except (BleakError, TimeoutError, OSError, NotImplementedError) as err:
-            # NotImplementedError: the proxy's ESPHome version cannot pair.
-            raise DiagnosticsError(
-                f"{progress.step} failed ({_describe(err, device.address)})"
-            ) from err
-        finally:
-            # A plain disconnect returns the display to normal operation.
-            with suppress(BleakError, TimeoutError, OSError):
-                async with asyncio.timeout(5):
-                    await client.disconnect()
+    except (BleakError, TimeoutError, OSError, NotImplementedError) as err:
+        # NotImplementedError: the proxy's ESPHome version cannot pair.
+        raise DiagnosticsError(
+            f"{progress.step} failed ({_describe(err, device.address)})"
+        ) from err
+    finally:
+        if session_requested:
+            await _async_close_session(client, gateway, device.address)
+        with suppress(BleakError, TimeoutError, OSError):
+            async with asyncio.timeout(5):
+                await client.disconnect()

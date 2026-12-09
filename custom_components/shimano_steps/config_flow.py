@@ -84,7 +84,7 @@ class ShimanoDiagnosticsOptions(OptionsFlowWithReload):
         schema = vol.Schema(
             {
                 vol.Required(CONF_PASSKEY, default=DEFAULT_PASSKEY): str,
-                vol.Required(CONF_AUTO_DIAGNOSTICS, default=True): bool,
+                vol.Required(CONF_AUTO_DIAGNOSTICS, default=False): bool,
             }
         )
         return self.async_show_form(

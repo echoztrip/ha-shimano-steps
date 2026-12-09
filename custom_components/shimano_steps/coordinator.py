@@ -183,7 +183,7 @@ class ShimanoCoordinator:
     async def _async_scheduled_diagnostics(self) -> None:
         """Read battery diagnostics after a sync when the daily read is due."""
         options = self.entry.options
-        if not options.get(CONF_AUTO_DIAGNOSTICS, True) or not self._paired:
+        if not options.get(CONF_AUTO_DIAGNOSTICS, False) or not self._paired:
             # The display needs a paired link; pairing only starts from the button.
             return
         if datetime.now(timezone.utc) < self._next_diagnostics:
