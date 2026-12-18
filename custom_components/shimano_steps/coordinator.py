@@ -16,7 +16,7 @@ from bleak.exc import BleakError
 from bleak_retry_connector import establish_connection
 from habluetooth import BluetoothServiceInfoBleak
 
-from homeassistant.components import bluetooth
+from homeassistant.components import bluetooth, persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
@@ -40,6 +40,8 @@ _WAKE_GAP = 30
 _RETRY_DELAY = 8
 _DIAGNOSTICS_INTERVAL = timedelta(hours=20)
 _DIAGNOSTICS_RETRY = timedelta(hours=1)
+# Fired when a battery read could not end the drive unit's service session.
+EVENT_SESSION_LEFT_OPEN = f"{DOMAIN}_service_session_left_open"
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,7 +209,9 @@ class ShimanoCoordinator:
         now = datetime.now(timezone.utc)
         try:
             async with self._ble_lock:
-                result = await async_read_battery_diagnostics(device, passkey, pair)
+                result = await async_read_battery_diagnostics(
+                    device, passkey, pair, self._async_session_left_open
+                )
         except PasskeyRejected as err:
             self._next_diagnostics = now + _DIAGNOSTICS_INTERVAL
             raise HomeAssistantError(
@@ -227,12 +231,35 @@ class ShimanoCoordinator:
                 f"({type(err).__name__})"
             ) from err
         _LOGGER.debug("Shimano battery diagnostics %s", result)
+        if result.session_ended:
+            persistent_notification.async_dismiss(self.hass, self._session_notification_id)
         self._paired = self._paired or pair
         self.diagnostics = result
         self.diagnostics_at = now
         self._next_diagnostics = now + _DIAGNOSTICS_INTERVAL
         async_dispatcher_send(self.hass, self.diagnostics_signal)
         return result
+
+    @property
+    def _session_notification_id(self) -> str:
+        return f"{DOMAIN}_{self.entry.entry_id}_service_session"
+
+    @callback
+    def _async_session_left_open(self) -> None:
+        """Tell the user the bike may stay on until its battery is removed."""
+        self.hass.bus.async_fire(
+            EVENT_SESSION_LEFT_OPEN,
+            {"entry_id": self.entry.entry_id, "name": self.entry.title},
+        )
+        persistent_notification.async_create(
+            self.hass,
+            f"The service session on {self.entry.title} could not be ended after "
+            "the battery diagnostics read, so its power button may not switch it "
+            "off. It should switch itself off within about 20 minutes. If it is "
+            "still on after that, remove its battery for a few seconds.",
+            title="Shimano STEPS bike may not switch off straight away",
+            notification_id=self._session_notification_id,
+        )
 
     async def async_stop(self) -> None:
         """Stop reading and release the connection on unload."""

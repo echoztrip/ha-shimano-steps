@@ -53,12 +53,17 @@ class CommandRejected(Exception):
 
 @dataclass(frozen=True, slots=True)
 class BatteryDiagnostics:
-    """Battery values and raw usage counters reported by the drive unit."""
+    """Battery values and raw usage counters reported by the drive unit.
+
+    `session_ended` says whether the display confirmed the end of the service
+    session after the read; None when no session was requested.
+    """
 
     health_percent: int | None
     charge_cycles: int | None
     charge_percent: int | None
     usage: dict[int, bytes] = field(default_factory=dict)
+    session_ended: bool | None = None
 
 
 # Usage counters read with `00 32 c4 SS`. Meanings marked "?" are inferred
