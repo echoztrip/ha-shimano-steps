@@ -253,10 +253,11 @@ class ShimanoCoordinator:
         )
         persistent_notification.async_create(
             self.hass,
-            f"{self.entry.title} may be stuck on after the battery diagnostics read: "
-            "its service session could not be ended. If the bike does not switch "
-            "off from its power button, remove its battery for a few seconds.",
-            title="Shimano STEPS bike may not switch off",
+            f"The service session on {self.entry.title} could not be ended after "
+            "the battery diagnostics read, so its power button may not switch it "
+            "off. It should switch itself off within about 20 minutes. If it is "
+            "still on after that, remove its battery for a few seconds.",
+            title="Shimano STEPS bike may not switch off straight away",
             notification_id=self._session_notification_id,
         )
 

@@ -190,13 +190,15 @@ async def _async_close_session(
             return True
     if error is None:
         _LOGGER.warning(
-            "The bike disconnected before its service session could be ended. If "
-            "it stays on, remove its battery for a few seconds to switch it off"
+            "The bike disconnected before its service session could be ended. Its "
+            "power button may not switch it off; if it is still on after about 20 "
+            "minutes, remove its battery for a few seconds"
         )
     else:
         _LOGGER.warning(
-            "Could not end the Shimano STEPS service session (%s). If the bike "
-            "stays on, remove its battery for a few seconds to switch it off",
+            "Could not end the Shimano STEPS service session (%s). The power "
+            "button may not switch the bike off; if it is still on after about 20 "
+            "minutes, remove its battery for a few seconds",
             _describe(error, address),
         )
     return False
