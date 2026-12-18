@@ -312,10 +312,16 @@ class ShimanoDiagnostic(RestoreSensor):
         self._manual_value = manual_value
         self._source: str | None = None
         self._last_read: str | None = None
+        self._session_ended: bool | None = None
 
     @property
-    def extra_state_attributes(self) -> dict[str, str | None]:
-        return {"source": self._source, "last_read": self._last_read}
+    def extra_state_attributes(self) -> dict[str, str | bool | None]:
+        return {
+            "source": self._source,
+            "last_read": self._last_read,
+            # False: the bike may stay on until its battery is removed.
+            "service_session_ended": self._session_ended,
+        }
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
@@ -325,6 +331,7 @@ class ShimanoDiagnostic(RestoreSensor):
             self._attr_native_value = saved.native_value
             self._source = state.attributes.get("source")
             self._last_read = state.attributes.get("last_read")
+            self._session_ended = state.attributes.get("service_session_ended")
         elif self._manual_value is not None:
             # Until the first read, keep the value entered in earlier versions.
             self._attr_native_value = self._manual_value
@@ -347,6 +354,7 @@ class ShimanoDiagnostic(RestoreSensor):
         self._attr_native_value = value
         self._source = "bike"
         self._last_read = read_at.isoformat()
+        self._session_ended = diagnostics.session_ended
         self.async_write_ha_state()
 
 

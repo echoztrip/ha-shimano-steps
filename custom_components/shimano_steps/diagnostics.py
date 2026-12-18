@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import suppress
+from dataclasses import replace
 from functools import partial
 import logging
 from typing import TypeVar
@@ -49,8 +50,12 @@ _LOGGER = logging.getLogger(__name__)
 _T = TypeVar("_T")
 # Gateway controls whose first reply byte is a status where 0 means success.
 _STATUS_CONTROLS = frozenset({0x03, 0x06, 0x0C})
-# Time allowed to end the service session, even after the read timed out.
+# Time allowed for each attempt to end the service session, even after the
+# read timed out. A Bluetooth error on the end request (seen as GATT error 133
+# through an ESPHome proxy) can be transient, so the request is repeated.
 _END_SESSION_TIMEOUT = 5
+_END_SESSION_ATTEMPTS = 3
+_END_SESSION_RETRY_DELAY = 1
 
 
 class DiagnosticsError(Exception):
@@ -154,29 +159,54 @@ async def _async_end_service_session(
 
 async def _async_close_session(
     client: BleakClient, gateway: asyncio.Queue[bytes], address: str
-) -> None:
-    """End the service session, if one may have started, before disconnecting."""
-    if client.is_connected:
+) -> bool:
+    """End the service session, if one may have started, before disconnecting.
+
+    Return whether the display confirmed the end. A Bluetooth error is retried;
+    a refusal from the display is not, since repeating it would not change the
+    answer.
+    """
+    error: BaseException | None = None
+    for attempt in range(1, _END_SESSION_ATTEMPTS + 1):
+        if not client.is_connected:
+            break
+        if attempt > 1:
+            await asyncio.sleep(_END_SESSION_RETRY_DELAY)
         try:
             async with asyncio.timeout(_END_SESSION_TIMEOUT):
                 await _async_end_service_session(client, gateway)
-        except (BleakError, TimeoutError, OSError, DiagnosticsError) as err:
-            _LOGGER.warning(
-                "Could not end the Shimano STEPS service session (%s). If the bike "
-                "stays on, remove its battery for a few seconds to switch it off",
+        except DiagnosticsError as err:
+            error = err
+            break
+        except (BleakError, TimeoutError, OSError) as err:
+            error = err
+            _LOGGER.debug(
+                "Attempt %s to end the Shimano STEPS service session failed (%s)",
+                attempt,
                 _describe(err, address),
             )
         else:
             _LOGGER.debug("Ended the Shimano STEPS service session")
-    else:
+            return True
+    if error is None:
         _LOGGER.warning(
             "The bike disconnected before its service session could be ended. If "
             "it stays on, remove its battery for a few seconds to switch it off"
         )
+    else:
+        _LOGGER.warning(
+            "Could not end the Shimano STEPS service session (%s). If the bike "
+            "stays on, remove its battery for a few seconds to switch it off",
+            _describe(error, address),
+        )
+    return False
 
 
 async def async_read_battery_diagnostics(
-    device: BLEDevice, passkey: str, pair: bool = False
+    device: BLEDevice,
+    passkey: str,
+    pair: bool = False,
+    on_session_left_open: Callable[[], None] | None = None,
 ) -> BatteryDiagnostics:
     """Log in, route commands to the drive unit and read three battery values.
 
@@ -185,8 +215,13 @@ async def async_read_battery_diagnostics(
 
     Once the service session may have started, it is ended before the link is
     closed, even when the read fails or runs out of time: a bike left in the
-    session stays switched on until its battery is removed or runs flat.
+    session stays switched on until its battery is removed or runs flat. When
+    the end is not confirmed, `on_session_left_open` is called, whether the
+    read itself succeeded or not, and a successful result carries
+    `session_ended=False`.
     """
+    result: BatteryDiagnostics | None = None
+    session_ended: bool | None = None
     gateway: asyncio.Queue[bytes] = asyncio.Queue()
     component: asyncio.Queue[bytes] = asyncio.Queue()
     progress = _Progress()
@@ -237,7 +272,7 @@ async def async_read_battery_diagnostics(
                     await _next(component, partial(battery_reply, selector))
                 ).value
             usage = await _async_read_usage(client, component)
-            return BatteryDiagnostics(
+            result = BatteryDiagnostics(
                 health_percent=values[HEALTH],
                 charge_cycles=values[CHARGE_CYCLES],
                 charge_percent=values[STATE_OF_CHARGE],
@@ -250,7 +285,10 @@ async def async_read_battery_diagnostics(
         ) from err
     finally:
         if session_requested:
-            await _async_close_session(client, gateway, device.address)
+            session_ended = await _async_close_session(client, gateway, device.address)
+            if not session_ended and on_session_left_open is not None:
+                on_session_left_open()
         with suppress(BleakError, TimeoutError, OSError):
             async with asyncio.timeout(5):
                 await client.disconnect()
+    return replace(result, session_ended=session_ended)

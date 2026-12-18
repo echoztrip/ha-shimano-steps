@@ -68,6 +68,8 @@ class FakeDisplay:
         self.send_receipt = behaviour.get("send_receipt", True)
         self.reject_selector = behaviour.get("reject_selector")
         self.drop_before_end = behaviour.get("drop_before_end", False)
+        # Bluetooth errors raised by the first N end requests (GATT error 133).
+        self.end_errors = behaviour.get("end_errors", 0)
         self.services = _Services()
         self.is_connected = True
         self.in_session = False
@@ -90,6 +92,9 @@ class FakeDisplay:
     async def write_gatt_char(self, uuid, data, response=True):
         data = bytes(data)
         self.events.append(data.hex())
+        if data == END_COMMAND and self.end_errors:
+            self.end_errors -= 1
+            raise _BleakError("Bluetooth GATT Error address=AA:BB:CC:DD:EE:FF error=133")
         if uuid == const.GATEWAY_COMMAND:
             self._gateway(data)
         elif uuid == const.COMPONENT_COMMAND:
@@ -127,12 +132,23 @@ class _Device:
 
 
 class SessionTests(unittest.TestCase):
+    def setUp(self):
+        diagnostics._END_SESSION_RETRY_DELAY = 0
+        self.left_open = 0
+
+    def _left_open(self):
+        self.left_open += 1
+
     def read(self, display):
         async def connect(*_args, **_kwargs):
             return display
 
         diagnostics.establish_connection = connect
-        return asyncio.run(diagnostics.async_read_battery_diagnostics(_Device(), "000000"))
+        return asyncio.run(
+            diagnostics.async_read_battery_diagnostics(
+                _Device(), "000000", on_session_left_open=self._left_open
+            )
+        )
 
     def assertEndedBeforeDisconnect(self, display):
         self.assertIn(END_COMMAND.hex(), display.events)
@@ -149,6 +165,8 @@ class SessionTests(unittest.TestCase):
         )
         self.assertEndedBeforeDisconnect(display)
         self.assertEqual(display.events[-2:], [END_COMMAND.hex(), "disconnect"])
+        self.assertIs(result.session_ended, True)
+        self.assertEqual(self.left_open, 0)
 
     def test_rejected_battery_read_still_ends_the_session(self):
         display = FakeDisplay(reject_selector=etube.HEALTH)
@@ -177,6 +195,10 @@ class SessionTests(unittest.TestCase):
         self.assertIn("remove its battery", logs.output[0])
         self.assertNotIn(_Device.address, logs.output[0])
         self.assertEqual(display.events[-1], "disconnect")
+        # A refusal is an answer, so it is not repeated.
+        self.assertEqual(display.events.count(END_COMMAND.hex()), 1)
+        self.assertIs(result.session_ended, False)
+        self.assertEqual(self.left_open, 1)
 
     def test_lost_link_before_the_end_is_logged(self):
         display = FakeDisplay(drop_before_end=True)
@@ -184,6 +206,42 @@ class SessionTests(unittest.TestCase):
             self.read(display)
         self.assertNotIn(END_COMMAND.hex(), display.events)
         self.assertIn("disconnected before its service session", logs.output[0])
+        self.assertEqual(self.left_open, 1)
+
+    def test_bluetooth_error_on_the_end_is_retried(self):
+        display = FakeDisplay(end_errors=1)
+        result = self.read(display)
+        self.assertEqual(display.events.count(END_COMMAND.hex()), 2)
+        self.assertEndedBeforeDisconnect(display)
+        self.assertIs(result.session_ended, True)
+        self.assertEqual(self.left_open, 0)
+
+    def test_repeated_bluetooth_errors_report_the_open_session(self):
+        display = FakeDisplay(end_errors=10)
+        with self.assertLogs(diagnostics._LOGGER, "WARNING") as logs:
+            result = self.read(display)
+        self.assertEqual(
+            display.events.count(END_COMMAND.hex()), diagnostics._END_SESSION_ATTEMPTS
+        )
+        self.assertEqual(result.health_percent, 90)
+        self.assertIs(result.session_ended, False)
+        self.assertEqual(self.left_open, 1)
+        self.assertIn("remove its battery", logs.output[-1])
+        self.assertNotIn(_Device.address, logs.output[-1])
+        self.assertEqual(display.events[-1], "disconnect")
+
+    def test_failed_read_still_reports_the_open_session(self):
+        display = FakeDisplay(reject_selector=etube.HEALTH, end_errors=10)
+        with self.assertLogs(diagnostics._LOGGER, "WARNING"):
+            with self.assertRaises(etube.CommandRejected):
+                self.read(display)
+        self.assertEqual(self.left_open, 1)
+
+    def test_no_report_without_a_session(self):
+        display = FakeDisplay(refuse_control=0x06)
+        with self.assertRaises(diagnostics.DiagnosticsError):
+            self.read(display)
+        self.assertEqual(self.left_open, 0)
 
 
 if __name__ == "__main__":
